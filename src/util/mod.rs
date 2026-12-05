@@ -8,6 +8,33 @@ use crate::prelude::*;
 use crate::proof::ProofError;
 use crate::MAX_FOREST_ROWS;
 
+/// Counts the bytes accepted by a writer, including custom hash encodings.
+pub(crate) struct CountingWriter<W> {
+    inner: W,
+    pub(crate) written: u64,
+}
+
+impl<W> CountingWriter<W> {
+    pub(crate) fn new(inner: W) -> Self {
+        Self { inner, written: 0 }
+    }
+}
+
+impl<W: Write> Write for CountingWriter<W> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let size = self.inner.write(buf)?;
+        self.written = self
+            .written
+            .checked_add(size as u64)
+            .ok_or(io::ErrorKind::InvalidData)?;
+        Ok(size)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.inner.flush()
+    }
+}
+
 // isRootPosition checks if the current position is a root given the number of
 // leaves and the entire rows of the forest.
 pub(crate) fn is_root_position(position: u64, num_leaves: u64, forest_rows: u8) -> bool {

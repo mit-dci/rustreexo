@@ -46,6 +46,7 @@ use super::util::parent;
 use super::util::read_u64;
 use super::util::roots_to_destroy;
 use super::util::tree_rows;
+use super::util::CountingWriter;
 use crate::prelude::*;
 use crate::proof::RootsOldNew;
 
@@ -137,7 +138,7 @@ impl Stump {
         }
     }
 
-    /// Serialize the Stump into a byte array
+    /// Serializes the Stump and returns the number of bytes written.
     /// # Example
     /// ```
     /// use rustreexo::node_hash::BitcoinNodeHash;
@@ -162,16 +163,15 @@ impl Stump {
     /// );
     /// ```
     pub fn serialize<Dst: Write>(&self, writer: &mut Dst) -> Result<u64, StumpError> {
-        let mut len = 8;
+        let mut writer = CountingWriter::new(writer);
         writer.write_all(&self.leaves.to_le_bytes())?;
         writer.write_all(&(self.roots.len() as u64).to_le_bytes())?;
 
         for root in &self.roots {
-            len += 32;
-            root.write(&mut *writer)?;
+            root.write(&mut writer)?;
         }
 
-        Ok(len)
+        Ok(writer.written)
     }
 
     /// Rewinds old tree state, this should be used in case of reorgs.
@@ -1040,12 +1040,18 @@ mod test {
         let stump = Stump::new()
             .modify(&hashes, &[], &Proof::default())
             .unwrap();
-        let mut writer = Vec::new();
-        stump.serialize(&mut writer).unwrap();
+        let spent = stump
+            .modify(&[], &hashes, &Proof::new((0..8).collect(), vec![]))
+            .unwrap();
+        for state in [Stump::new(), stump, spent] {
+            let mut writer = Vec::new();
+            let written = state.serialize(&mut writer).unwrap();
+            assert_eq!(written, writer.len() as u64);
 
-        let mut reader = Cursor::new(writer);
-        let stump2 = Stump::deserialize(&mut reader).unwrap();
-        assert_eq!(stump, stump2);
+            let mut reader = Cursor::new(writer);
+            let restored = Stump::deserialize(&mut reader).unwrap();
+            assert_eq!(state, restored);
+        }
     }
 
     #[test]
