@@ -81,6 +81,7 @@ use super::util::parent;
 use super::util::read_u64;
 use super::util::start_position_at_row;
 use super::util::tree_rows;
+use super::util::CountingWriter;
 use crate::prelude::*;
 #[cfg(doc)]
 use crate::stump::Stump;
@@ -428,12 +429,12 @@ impl<Hash: AccumulatorHash> Proof<Hash> {
         })
     }
 
-    /// Serializes the proof into a byte array.
+    /// Serializes the proof and returns the number of bytes written.
     /// The format is (all integers are little endian):
     /// - number of targets (u64)
     /// - targets (u64)
     /// - number of hashes (u64)
-    /// - hashes (32 bytes)
+    /// - hashes encoded by [`AccumulatorHash::write`]
     ///
     /// Does **not** enforce the target/hash caps used by [`Self::deserialize`].
     /// A proof built in memory with more elements than those caps can serialize
@@ -454,19 +455,17 @@ impl<Hash: AccumulatorHash> Proof<Hash> {
     ///     serialized_proof
     /// );
     /// ```
-    pub fn serialize<W: Write>(&self, mut writer: W) -> io::Result<usize> {
-        let mut len = 16;
+    pub fn serialize<W: Write>(&self, writer: W) -> io::Result<usize> {
+        let mut writer = CountingWriter::new(writer);
         writer.write_all(&(self.targets.len() as u64).to_le_bytes())?;
         for target in &self.targets {
-            len += 8;
             writer.write_all(&target.to_le_bytes())?;
         }
         writer.write_all(&(self.hashes.len() as u64).to_le_bytes())?;
         for hash in &self.hashes {
-            len += 32;
             hash.write(&mut writer)?;
         }
-        Ok(len)
+        usize::try_from(writer.written).map_err(|_| io::ErrorKind::InvalidData.into())
     }
 
     /// Deserializes a proof from a byte array.
@@ -1970,11 +1969,16 @@ mod tests {
     #[test]
     fn test_serialize_rtt() {
         // Tests if the serialized proof can be deserialized again
-        let p = Proof::new(vec![0, 2, 4, 6], vec![]);
-        let mut serialized = vec![];
-        p.serialize(&mut serialized).unwrap();
-        let deserialized = Proof::deserialize(&mut serialized.as_slice()).unwrap();
-        assert_eq!(p, deserialized);
+        for p in [
+            Proof::new(vec![0, 2, 4, 6], vec![]),
+            Proof::new(vec![0], vec![BitcoinNodeHash::from([1; 32])]),
+        ] {
+            let mut serialized = vec![];
+            let written = p.serialize(&mut serialized).unwrap();
+            assert_eq!(written, serialized.len());
+            let deserialized = Proof::deserialize(&mut serialized.as_slice()).unwrap();
+            assert_eq!(p, deserialized);
+        }
     }
 
     #[test]
